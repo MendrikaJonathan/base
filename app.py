@@ -38,10 +38,26 @@ SERVICES = [
 # ─── Database ────────────────────────────────────────────────────────────────
 @st.cache_resource
 def get_db():
-    client = pymongo.MongoClient(MONGO_URI)
+    client = pymongo.MongoClient(MONGO_URI, serverSelectionTimeoutMS=8000)
     return client["gym_management"]
 
-db = get_db()
+def db_ok():
+    try:
+        db.command("ping")
+        return True
+    except Exception:
+        return False
+
+db = None
+
+try:
+    db = get_db()
+    if not db_ok():
+        raise ConnectionError("Impossible de se connecter a MongoDB.")
+except Exception as e:
+    st.error(f"Erreur de connexion a la base de donnees : {e}")
+    st.warning("Veuillez verifier votre URI MongoDB (secret MONGO_URI) dans les parametres de Streamlit Cloud.")
+    st.stop()
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 def hash_password(pw):
@@ -51,19 +67,34 @@ def check_password(pw, hashed):
     return bcrypt.checkpw(pw.encode(), hashed.encode())
 
 def find_user_by_email(email):
-    return db.users.find_one({"email": email})
+    try:
+        return db.users.find_one({"email": email})
+    except Exception:
+        return None
 
 def get_user(uid):
-    return db.users.find_one({"_id": ObjectId(uid)})
+    try:
+        return db.users.find_one({"_id": ObjectId(uid)})
+    except Exception:
+        return None
 
 def get_membre_by_user(uid):
-    return db.membres.find_one({"userId": ObjectId(uid)})
+    try:
+        return db.membres.find_one({"userId": ObjectId(uid)})
+    except Exception:
+        return None
 
 def get_membre(mid):
-    return db.membres.find_one({"_id": ObjectId(mid)})
+    try:
+        return db.membres.find_one({"_id": ObjectId(mid)})
+    except Exception:
+        return None
 
 def get_all(collection, query=None):
-    return list(db[collection].find(query or {}))
+    try:
+        return list(db[collection].find(query or {}))
+    except Exception:
+        return []
 
 # ─── Session State ──────────────────────────────────────────────────────────
 if "user" not in st.session_state:
@@ -330,24 +361,25 @@ def page_login():
             email = st.text_input("Email", key="login_email", placeholder="votre@email.com")
             password = st.text_input("Mot de passe", type="password", key="login_pw")
             if st.button("Se connecter", use_container_width=True, type="primary"):
-                user = find_user_by_email(email)
-                if user and check_password(password, user["password"]):
-                    st.session_state.user = {
-                        "id": str(user["_id"]),
-                        "nom": user["nom"],
-                        "prenom": user["prenom"],
-                        "email": user["email"],
-                        "role": user["role"],
-                    }
-                    if user["role"] == "admin":
-                        st.session_state.page = "dashboard"
-                    elif user["role"] == "coach":
-                        st.session_state.page = "dashboard"
-                    else:
-                        st.session_state.page = "client_home"
-                    st.rerun()
+                if not email or not password:
+                    st.error("Veuillez remplir votre email et votre mot de passe")
                 else:
-                    st.error("Email ou mot de passe incorrect")
+                    user = find_user_by_email(email)
+                    if user and check_password(password, user["password"]):
+                        st.session_state.user = {
+                            "id": str(user["_id"]),
+                            "nom": user["nom"],
+                            "prenom": user["prenom"],
+                            "email": user["email"],
+                            "role": user["role"],
+                        }
+                        if user["role"] in ("admin", "coach"):
+                            st.session_state.page = "dashboard"
+                        else:
+                            st.session_state.page = "client_home"
+                        st.rerun()
+                    else:
+                        st.error("Email ou mot de passe incorrect")
 
         with tab_register:
             reg_nom = st.text_input("Nom", key="reg_nom")
@@ -358,21 +390,26 @@ def page_login():
             if st.button("S'inscrire", use_container_width=True, type="primary"):
                 if not reg_nom or not reg_prenom or not reg_email or not reg_pw:
                     st.error("Veuillez remplir tous les champs obligatoires")
+                elif "@" not in reg_email or "." not in reg_email:
+                    st.error("Adresse email invalide")
                 elif find_user_by_email(reg_email):
                     st.error("Cet email est deja utilise")
                 else:
-                    user_id = db.users.insert_one({
-                        "nom": reg_nom, "prenom": reg_prenom,
-                        "email": reg_email, "password": hash_password(reg_pw),
-                        "role": "membre", "telephone": reg_tel,
-                        "photo": None, "createdAt": datetime.now(), "updatedAt": datetime.now(),
-                    }).inserted_id
-                    db.membres.insert_one({
-                        "userId": user_id, "dateNaissance": None, "sexe": None,
-                        "adresse": "", "statut": "actif", "dateInscription": datetime.now(),
-                    })
-                    st.success("Compte cree ! Connectez-vous.")
-                    st.balloons()
+                    try:
+                        user_id = db.users.insert_one({
+                            "nom": reg_nom, "prenom": reg_prenom,
+                            "email": reg_email, "password": hash_password(reg_pw),
+                            "role": "membre", "telephone": reg_tel,
+                            "photo": None, "createdAt": datetime.now(), "updatedAt": datetime.now(),
+                        }).inserted_id
+                        db.membres.insert_one({
+                            "userId": user_id, "dateNaissance": None, "sexe": None,
+                            "adresse": "", "statut": "actif", "dateInscription": datetime.now(),
+                        })
+                        st.success("Compte cree ! Connectez-vous.")
+                        st.balloons()
+                    except Exception as e:
+                        st.error(f"Erreur lors de l'inscription : {e}")
 
 
 # ═════════════════════════════════════════════════════════════════════════════
